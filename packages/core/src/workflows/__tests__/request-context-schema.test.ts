@@ -3,7 +3,8 @@ import { z } from 'zod/v4';
 import { RequestContext } from '../../request-context';
 import { createTool } from '../../tools';
 import { createWorkflow } from '../create';
-import { createStep } from '../workflow';
+import { cloneStep as cloneEventedStep, createStep as createEventedStep } from '../evented/workflow';
+import { cloneStep, createStep } from '../workflow';
 
 describe('Workflow requestContextSchema', () => {
   const requestContextSchema = z.object({
@@ -456,6 +457,75 @@ describe('Workflow requestContextSchema', () => {
 
       expect(capturedAll.tenantId).toBe('tenant-abc');
       expect(capturedAll.permissions).toEqual(['read', 'write']);
+    });
+  });
+
+  describe('cloneStep', () => {
+    // cloneStep used to drop requestContextSchema, so a cloned step accepted
+    // request contexts the original step rejected. (#34780)
+    it('should still validate requestContext on a cloned step', async () => {
+      const stepContextSchema = z.object({
+        apiKey: z.string(),
+      });
+
+      const step = createStep({
+        id: 'original-step',
+        inputSchema: z.object({ input: z.string() }),
+        outputSchema: z.object({ output: z.string() }),
+        requestContextSchema: stepContextSchema,
+        execute: async ({ inputData }) => {
+          return { output: `processed: ${inputData.input}` };
+        },
+      });
+      const cloned = cloneStep(step, { id: 'cloned-step' });
+
+      const workflow = createWorkflow({
+        id: 'clone-workflow',
+        inputSchema: z.object({ input: z.string() }),
+        outputSchema: z.object({ output: z.string() }),
+      }).then(cloned);
+
+      workflow.commit();
+
+      const requestContext = new RequestContext();
+      // Missing apiKey
+
+      const run = await workflow.createRun();
+      const result = await run.start({
+        inputData: { input: 'test' },
+        requestContext,
+      });
+
+      expect(result.status).toBe('failed');
+      if (result.status === 'failed') {
+        expect(result.error?.message).toContain('request context validation failed');
+      }
+    });
+
+    it('should carry requestContextSchema over in both cloneStep variants', () => {
+      const stepContextSchema = z.object({ apiKey: z.string() });
+
+      const step = createStep({
+        id: 'original-step',
+        inputSchema: z.object({ input: z.string() }),
+        outputSchema: z.object({ output: z.string() }),
+        requestContextSchema: stepContextSchema,
+        execute: async ({ inputData }) => {
+          return { output: `processed: ${inputData.input}` };
+        },
+      });
+      const eventedStep = createEventedStep({
+        id: 'original-step',
+        inputSchema: z.object({ input: z.string() }),
+        outputSchema: z.object({ output: z.string() }),
+        requestContextSchema: stepContextSchema,
+        execute: async ({ inputData }) => {
+          return { output: `processed: ${inputData.input}` };
+        },
+      });
+
+      expect(cloneStep(step, { id: 'cloned' }).requestContextSchema).toBeDefined();
+      expect(cloneEventedStep(eventedStep, { id: 'cloned' }).requestContextSchema).toBeDefined();
     });
   });
 });
